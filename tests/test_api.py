@@ -118,6 +118,10 @@ class GitFlicClientTests(unittest.TestCase):
         validation = friendly_http_error(422, {"message": "Ошибка валидации", "errors": [{"field": "title", "message": "Слишком короткий"}]})
         self.assertIn("title: Слишком короткий", str(validation))
         self.assertIn("код 500", str(friendly_http_error(500)))
+        self.assertIn(
+            "не принял тип файла",
+            str(friendly_http_error(415, {"detail": "Файл: hello.txt имеет неподдерживаемый медиа тип: text/plain"})),
+        )
 
     def test_unexpected_json_is_reported(self):
         client, requester, _ = self.make_client(FakeResponse(200, content=b"<html>oops</html>"))
@@ -510,6 +514,111 @@ class GitFlicClientTests(unittest.TestCase):
         self.assertEqual(release_web_url("o/p", "rel uuid"), "https://gitflic.ru/project/o/p/release/rel%20uuid")
         self.assertEqual(pipeline_web_url("o/p", 7), "https://gitflic.ru/project/o/p/ci-cd/pipeline/7/")
         self.assertEqual(job_web_url("o/p", 3), "https://gitflic.ru/project/o/p/ci-cd/job/3/")
+
+    def test_merge_request_discussion_reply_and_resolve(self):
+        client, requester, _ = self.make_client(
+            FakeResponse(data={"uuid": "reply-uuid", "message": "Ответ"}),
+            FakeResponse(data={"uuid": "root-uuid", "resolved": True}),
+        )
+        reply = client.reply_to_merge_request_discussion("o/p", 5, "root-uuid", " Ответ ")
+        self.assertEqual(reply["uuid"], "reply-uuid")
+        call = requester.calls[0]
+        self.assertEqual(call["method"], "POST")
+        self.assertEqual(
+            call["url"],
+            "https://api.gitflic.ru/project/o/p/merge-request/5/discussions/reply",
+        )
+        self.assertEqual(call["json"], {"discussionUuid": "root-uuid", "message": "Ответ"})
+        resolved = client.resolve_merge_request_discussion("o/p", 5, "root-uuid")
+        self.assertEqual(resolved["resolved"], True)
+        call = requester.calls[1]
+        self.assertEqual(
+            call["url"],
+            "https://api.gitflic.ru/project/o/p/merge-request/5/discussions/resolve/root-uuid",
+        )
+        self.assertEqual(call["json"], {})
+        with self.assertRaises(ValueError):
+            client.reply_to_merge_request_discussion("o/p", 5, "root-uuid", "   ")
+        with self.assertRaises(ValueError):
+            client.resolve_merge_request_discussion("o/p", 5, "")
+        self.assertEqual(len(requester.calls), 2)
+
+    def test_create_and_edit_release(self):
+        created = {
+            "id": "rel-uuid",
+            "title": "Новый релиз",
+            "description": "Описание",
+            "tagName": "v1.0",
+            "preRelease": True,
+            "attachmentFiles": [],
+        }
+        client, requester, _ = self.make_client(
+            FakeResponse(data=created),
+            FakeResponse(data=created),
+            FakeResponse(data={**created, "title": "Исправленный", "preRelease": False}),
+        )
+        result = client.create_release("o/p", " Новый релиз ", " v1.0 ", "Описание", pre_release=True)
+        self.assertEqual(result["id"], "rel-uuid")
+        call = requester.calls[0]
+        self.assertEqual(call["url"], "https://api.gitflic.ru/project/o/p/release")
+        self.assertEqual(
+            call["json"],
+            {
+                "title": "Новый релиз",
+                "description": "Описание",
+                "tagName": "v1.0",
+                "preRelease": True,
+                "attachProjectArchive": False,
+            },
+        )
+        edited = client.edit_release(
+            "o/p",
+            "rel-uuid",
+            title="Исправленный",
+            pre_release=False,
+        )
+        self.assertEqual(edited["title"], "Исправленный")
+        self.assertEqual(requester.calls[1]["method"], "GET")
+        self.assertEqual(requester.calls[1]["url"], "https://api.gitflic.ru/project/o/p/release/rel-uuid")
+        self.assertEqual(requester.calls[2]["method"], "PUT")
+        self.assertEqual(
+            requester.calls[2]["json"],
+            {
+                "title": "Исправленный",
+                "description": "Описание",
+                "tagName": "v1.0",
+                "preRelease": False,
+            },
+        )
+        with self.assertRaises(ValueError):
+            client.create_release("o/p", "   ", "v1.0")
+        with self.assertRaises(ValueError):
+            client.edit_release("o/p", "rel-uuid")
+
+    def test_add_release_file_uploads_multipart(self):
+        folder = ROOT / ".testtmp" / f"release-upload-{uuid.uuid4().hex}"
+        folder.mkdir(parents=True, exist_ok=True)
+        try:
+            source = folder / "release.zip"
+            source.write_bytes(b"PK\x03\x04test")
+            client, requester, _ = self.make_client(
+                FakeResponse(data={"id": "rel-uuid", "attachmentFiles": [{"name": "release.zip"}]})
+            )
+            result = client.add_release_file("o/p", "rel-uuid", str(source))
+            self.assertEqual(result["attachmentFiles"][0]["name"], "release.zip")
+            call = requester.calls[0]
+            self.assertEqual(call["method"], "POST")
+            self.assertEqual(
+                call["url"],
+                "https://api.gitflic.ru/project/o/p/release/rel-uuid/file",
+            )
+            self.assertEqual(call["headers"]["Authorization"], "token test-token")
+            name, stream, content_type = call["files"]["files"]
+            self.assertEqual(name, "release.zip")
+            self.assertIn(content_type, ("application/zip", "application/x-zip-compressed"))
+            self.assertTrue(stream.closed)
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
 
 
 if __name__ == "__main__":

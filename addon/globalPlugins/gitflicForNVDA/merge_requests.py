@@ -11,6 +11,7 @@ from .core import (
     Outcome,
     PagedListDialog,
     TextViewDialog,
+    ask_choice,
     ask_form,
     confirm,
     copy_to_clipboard,
@@ -19,7 +20,7 @@ from .core import (
     open_url,
     show_modal,
 )
-from .formatting import format_mr_label, format_mr_text
+from .formatting import format_discussion_label, format_mr_label, format_mr_text
 from .issues import submit_mutation
 from .projects import report_ui_error
 
@@ -38,11 +39,14 @@ class MergeRequestDialog(TextViewDialog):
         self.full_name = full_name
         self.local_id = local_id
         self.mr: dict | None = None
+        self.discussions: list = []
         self._busy = False
         self._my_approval: bool | None = None
         self.changed = False
         buttons = [
             ("Добавить комментарий", self.add_comment),
+            ("Ответить в обсуждении", self.reply_in_discussion),
+            ("Закрыть обсуждение", self.resolve_discussion),
             ("Одобрить или снять одобрение", self.toggle_approval),
             ("Изменить заголовок и описание", self.edit_request),
             ("Слить запрос", self.merge_request),
@@ -110,6 +114,7 @@ class MergeRequestDialog(TextViewDialog):
                 return
             mr, discussions, discussions_truncated, changes, problems = outcome.value
             self.mr = mr
+            self.discussions = discussions
             is_open = str((mr.get("status") or {}).get("id") or "").upper() == "OPENED"
             if self._merge_button is not None:
                 self._merge_button.Enable(is_open)
@@ -172,6 +177,110 @@ class MergeRequestDialog(TextViewDialog):
             success,
             "Не удалось добавить комментарий",
             "Отправляю комментарий…",
+        )
+
+    def _discussion_entries(self, unresolved_only: bool = False) -> list[tuple[str, str]]:
+        entries: list[tuple[str, str]] = []
+        for number, discussion in enumerate(self.discussions, 1):
+            root = discussion.get("rootNote") if isinstance(discussion, dict) else None
+            if not isinstance(root, dict):
+                root = discussion if isinstance(discussion, dict) else {}
+            if unresolved_only and root.get("resolved") is True:
+                continue
+            uuid = str(root.get("uuid") or "").strip()
+            if not uuid:
+                continue
+            entries.append((uuid, format_discussion_label(discussion, number)))
+        return entries
+
+    def _choose_discussion(self, entries: list[tuple[str, str]], title: str):
+        labels = [label for _uuid, label in entries]
+        if len(entries) == 1:
+            return entries[0]
+        selected = ask_choice(self, title, "Выберите обсуждение:", labels, 0)
+        if selected is None:
+            self.text.SetFocus()
+            return None
+        return entries[selected]
+
+    def reply_in_discussion(self, dialog=None):
+        if not self._ready():
+            return
+        entries = self._discussion_entries()
+        if not entries:
+            ui.message("В запросе нет обсуждений для ответа.")
+            return
+        chosen = self._choose_discussion(entries, "Ответить в обсуждении")
+        if chosen is None:
+            return
+        discussion_uuid, label = chosen
+        values = ask_form(
+            self,
+            f"Ответ в обсуждении — запрос №{self.local_id}",
+            [("Текст ответа:", "text", True, "", True)],
+            ok_label="Отправить ответ",
+            intro=f"Ответ будет добавлен в обсуждение. {label}",
+        )
+        if values is None:
+            self.text.SetFocus()
+            return
+        answer = values["text"].strip()
+
+        def work():
+            return get_client().reply_to_merge_request_discussion(
+                self.full_name, self.local_id, discussion_uuid, answer
+            )
+
+        def success(result):
+            self.changed = True
+            ui.message("Ответ добавлен.")
+            self.load()
+
+        submit_mutation(
+            self,
+            work,
+            success,
+            "Не удалось ответить в обсуждении",
+            "Отправляю ответ…",
+        )
+
+    def resolve_discussion(self, dialog=None):
+        if not self._ready():
+            return
+        entries = self._discussion_entries(unresolved_only=True)
+        if not entries:
+            ui.message("Открытых обсуждений нет.")
+            return
+        chosen = self._choose_discussion(entries, "Закрыть обсуждение")
+        if chosen is None:
+            return
+        discussion_uuid, label = chosen
+        if not confirm(
+            self,
+            f"Закрыть обсуждение и пометить его решённым? {label}",
+            "Закрытие обсуждения",
+            warning=True,
+            default_no=True,
+        ):
+            self.text.SetFocus()
+            return
+
+        def work():
+            return get_client().resolve_merge_request_discussion(
+                self.full_name, self.local_id, discussion_uuid
+            )
+
+        def success(result):
+            self.changed = True
+            ui.message("Обсуждение закрыто.")
+            self.load()
+
+        submit_mutation(
+            self,
+            work,
+            success,
+            "Не удалось закрыть обсуждение",
+            "Закрываю обсуждение…",
         )
 
     def toggle_approval(self, dialog=None):

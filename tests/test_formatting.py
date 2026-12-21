@@ -243,6 +243,24 @@ class FormattingTests(unittest.TestCase):
         self.assertIn("Конвейер: №7", job_text)
         self.assertIn("Журнал выполнения API GitFlic не передаёт", job_text)
 
+    def test_discussion_choice_label(self):
+        discussion = {
+            "rootNote": {
+                "message": "<p>Поправить условие в этой строке</p>",
+                "author": {"fullName": "Анна"},
+                "resolved": False,
+            },
+            "replies": [],
+        }
+        label = f.format_discussion_label(discussion, 2)
+        self.assertIn("Обсуждение 2, открыто", label)
+        self.assertIn("Поправить условие в этой строке", label)
+        self.assertIn("Автор: Анна", label)
+        self.assertNotIn("<p>", label)
+        self.assertNotIn("строке..", label)
+        discussion["rootNote"]["resolved"] = True
+        self.assertIn("Обсуждение 2, закрыто", f.format_discussion_label(discussion, 2))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -388,6 +388,28 @@ def _discussion_text(discussion: dict, number: int) -> str:
     return "\n".join(lines)
 
 
+def format_discussion_label(discussion: dict, number: int) -> str:
+    """Short accessible label for choosing a discussion in a list."""
+    root = discussion.get("rootNote") if isinstance(discussion, dict) else None
+    if not isinstance(root, dict):
+        root = discussion if isinstance(discussion, dict) else {}
+    resolved = root.get("resolved")
+    if resolved is True:
+        state = ", закрыто"
+    elif resolved is False:
+        state = ", открыто"
+    else:
+        state = ""
+    text = html_to_text(root.get("message") if root.get("message") is not None else root.get("rawMessage"))
+    excerpt = " ".join(text.split())
+    if len(excerpt) > 80:
+        excerpt = excerpt[:77].rstrip(" .") + "…"
+    else:
+        excerpt = excerpt.rstrip(". ")
+    author = _display_user(root.get("author")) or str(root.get("authorAlias") or "").strip() or "автор неизвестен"
+    return f"Обсуждение {number}{state}: {excerpt or 'текст отсутствует'}. Автор: {author}."
+
+
 def _change_text(blob: dict) -> str:
     path = blob.get("filePath") or blob.get("newPath") or blob.get("oldPath") or "путь неизвестен"
     change_type = str(blob.get("changeType") or "").upper()

@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import mimetypes
 import os
 import re
 import time
@@ -19,7 +20,7 @@ import requests
 
 API_ROOT = "https://api.gitflic.ru"
 WEB_ROOT = "https://gitflic.ru"
-USER_AGENT = "GitFlicForNVDA/0.3.0"
+USER_AGENT = "GitFlicForNVDA/0.4.0"
 DEFAULT_TIMEOUT = (10, 45)
 RETRYABLE_STATUS = frozenset({429, 502, 503, 504})
 MAX_RETRIES = 2
@@ -179,6 +180,11 @@ def friendly_http_error(status: int, data: Any = None) -> ApiError:
             )
         else:
             message = "Действие конфликтует с текущим состоянием объекта. Обновите данные и попробуйте снова."
+    elif status == 415:
+        message = (
+            "GitFlic не принял тип файла. Попробуйте архив (например, zip) "
+            "или другой формат, который GitFlic разрешает для вложений релиза."
+        )
     elif status == 422:
         message = "GitFlic отклонил данные: проверьте обязательные поля."
     elif status == 429:
@@ -715,6 +721,49 @@ class GitFlicClient:
             body={"message": text},
         )
 
+    def reply_to_merge_request_discussion(
+        self,
+        full_name: str,
+        local_id: int | str,
+        discussion_uuid: str,
+        message: str,
+    ) -> dict:
+        """Add a reply to an existing merge-request discussion."""
+        message = str(message or "").strip()
+        if not message:
+            raise ValueError("Текст ответа не может быть пустым.")
+        discussion_uuid = str(discussion_uuid or "").strip()
+        if not discussion_uuid:
+            raise ValueError("Не указан идентификатор обсуждения.")
+        data = self._json(
+            "POST",
+            project_api_path(full_name) + f"/merge-request/{_p(local_id)}/discussions/reply",
+            body={"discussionUuid": discussion_uuid, "message": message},
+        )
+        if not isinstance(data, dict):
+            raise ApiError("GitFlic не вернул сведения об ответе.")
+        return data
+
+    def resolve_merge_request_discussion(
+        self,
+        full_name: str,
+        local_id: int | str,
+        discussion_uuid: str,
+    ) -> dict:
+        """Close (resolve) a merge-request discussion."""
+        discussion_uuid = str(discussion_uuid or "").strip()
+        if not discussion_uuid:
+            raise ValueError("Не указан идентификатор обсуждения.")
+        data = self._json(
+            "POST",
+            project_api_path(full_name)
+            + f"/merge-request/{_p(local_id)}/discussions/resolve/{_p(discussion_uuid)}",
+            body={},
+        )
+        if not isinstance(data, dict):
+            raise ApiError("GitFlic не вернул сведения о закрытии обсуждения.")
+        return data
+
     def merge_merge_request(self, full_name: str, local_id: int | str, commit_message: str | None = None) -> dict:
         """Merge an open merge request. The caller is responsible for confirmation."""
         body: dict[str, Any] = {}
@@ -905,6 +954,110 @@ class GitFlicClient:
             raise ApiError("GitFlic вернул неожиданные сведения о релизе.")
         return data
 
+    def create_release(
+        self,
+        full_name: str,
+        title: str,
+        tag_name: str,
+        description: str = "",
+        *,
+        pre_release: bool = False,
+        attach_project_archive: bool = False,
+        project_archive_format: str = "zip",
+    ) -> dict:
+        """Create a release for an existing tag."""
+        title = str(title or "").strip()
+        tag_name = str(tag_name or "").strip()
+        if not title:
+            raise ValueError("Название релиза не может быть пустым.")
+        if not tag_name:
+            raise ValueError("Укажите тег релиза.")
+        body: dict[str, Any] = {
+            "title": title,
+            "description": str(description or ""),
+            "tagName": tag_name,
+            "preRelease": bool(pre_release),
+            "attachProjectArchive": bool(attach_project_archive),
+        }
+        if attach_project_archive:
+            body["projectArchiveFormat"] = str(project_archive_format or "zip").strip() or "zip"
+        data = self._json("POST", project_api_path(full_name) + "/release", body=body)
+        if not isinstance(data, dict):
+            raise ApiError("GitFlic не вернул сведения о созданном релизе.")
+        return data
+
+    def edit_release(
+        self,
+        full_name: str,
+        release_uuid: str,
+        *,
+        title: str | None = None,
+        description: str | None = None,
+        tag_name: str | None = None,
+        pre_release: bool | None = None,
+    ) -> dict:
+        """Change release fields, keeping unspecified fields from the current release."""
+        if title is None and description is None and tag_name is None and pre_release is None:
+            raise ValueError("Не указаны изменения релиза.")
+        current = self.release(full_name, release_uuid)
+        body = release_edit_body(
+            current,
+            title=title,
+            description=description,
+            tag_name=tag_name,
+            pre_release=pre_release,
+        )
+        data = self._json(
+            "PUT",
+            project_api_path(full_name) + f"/release/{_p(release_uuid)}",
+            body=body,
+        )
+        if not isinstance(data, dict):
+            raise ApiError("GitFlic не вернул изменённый релиз.")
+        return data
+
+    def add_release_file(self, full_name: str, release_uuid: str, path: str) -> dict:
+        """Upload one file to a release as multipart and return the updated release."""
+        path = os.fspath(path)
+        if not os.path.isfile(path):
+            raise ValueError("Файл для загрузки не найден.")
+        filename = os.path.basename(path)
+        content_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+        url = self.base_url + project_api_path(full_name) + f"/release/{_p(release_uuid)}/file"
+        try:
+            stream = open(path, "rb")
+        except OSError as error:
+            raise ApiError("Не удалось открыть файл для загрузки: " + str(error)) from None
+        try:
+            try:
+                response = self._request_func(
+                    "POST",
+                    url,
+                    headers=self._headers("application/json"),
+                    files={"files": (filename, stream, content_type)},
+                    timeout=DEFAULT_TIMEOUT,
+                )
+            except requests.exceptions.RequestException as error:
+                raise self._network_error(error) from None
+            except Exception:
+                raise ApiError("Не удалось выполнить запрос к GitFlic.") from None
+        finally:
+            stream.close()
+        status = int(getattr(response, "status_code", 0) or 0)
+        if status >= 400:
+            try:
+                data = response.json()
+            except Exception:
+                data = None
+            raise friendly_http_error(status, data)
+        try:
+            data = response.json()
+        except Exception:
+            raise ApiError("GitFlic вернул неожиданный ответ.") from None
+        if not isinstance(data, dict):
+            raise ApiError("GitFlic не вернул сведения о релизе после загрузки вложения.")
+        return data
+
     # ------------------------------------------------------------------
     # CI/CD pipelines and jobs (read only)
     # ------------------------------------------------------------------
@@ -1072,6 +1225,32 @@ def merge_request_edit_body(
         "targetProject": {"id": target_project_id},
         "squashCommit": bool(current.get("squashCommit")),
         "removeSourceBranch": bool(current.get("removeSourceBranch")),
+    }
+
+
+def release_edit_body(
+    current: dict,
+    *,
+    title: str | None = None,
+    description: str | None = None,
+    tag_name: str | None = None,
+    pre_release: bool | None = None,
+) -> dict:
+    """Build the complete PUT body for editing a release."""
+    current = current if isinstance(current, dict) else {}
+    new_title = str(current.get("title") or "") if title is None else str(title).strip()
+    if not new_title:
+        raise ValueError("Название релиза не может быть пустым.")
+    new_tag = str(current.get("tagName") or "") if tag_name is None else str(tag_name).strip()
+    if not new_tag:
+        raise ValueError("Тег релиза не может быть пустым.")
+    return {
+        "title": new_title,
+        "description": (
+            str(current.get("description") or "") if description is None else str(description)
+        ),
+        "tagName": new_tag,
+        "preRelease": bool(current.get("preRelease")) if pre_release is None else bool(pre_release),
     }
 
 
