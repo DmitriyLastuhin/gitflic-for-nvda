@@ -19,7 +19,7 @@ import requests
 
 API_ROOT = "https://api.gitflic.ru"
 WEB_ROOT = "https://gitflic.ru"
-USER_AGENT = "GitFlicForNVDA/0.2.2"
+USER_AGENT = "GitFlicForNVDA/0.3.0"
 DEFAULT_TIMEOUT = (10, 45)
 RETRYABLE_STATUS = frozenset({429, 502, 503, 504})
 MAX_RETRIES = 2
@@ -99,6 +99,18 @@ def issue_web_url(full_name: str, local_id: int | str) -> str:
 
 def merge_request_web_url(full_name: str, local_id: int | str) -> str:
     return f"{project_web_url(full_name)}/merge-request/{_p(local_id)}"
+
+
+def release_web_url(full_name: str, release_uuid: str) -> str:
+    return f"{project_web_url(full_name)}/release/{_p(release_uuid)}"
+
+
+def pipeline_web_url(full_name: str, local_id: int | str) -> str:
+    return f"{project_web_url(full_name)}/ci-cd/pipeline/{_p(local_id)}/"
+
+
+def job_web_url(full_name: str, local_id: int | str) -> str:
+    return f"{project_web_url(full_name)}/ci-cd/job/{_p(local_id)}/"
 
 
 def _readable(value: Any) -> str:
@@ -460,6 +472,10 @@ class GitFlicClient:
             project_api_path(full_name) + "/blob/download",
             {"commitHash": commit_hash, "file": path},
         )
+        return self._save_response(response, destination)
+
+    def _save_response(self, response: Any, destination: str) -> int:
+        """Stream a response into ``destination`` through a temporary .part file."""
         destination = os.path.abspath(destination)
         folder = os.path.dirname(destination)
         os.makedirs(folder, exist_ok=True)
@@ -868,6 +884,71 @@ class GitFlicClient:
             return max(candidates, key=lambda item: int(item.get("localId") or 0))
         except (TypeError, ValueError):
             return candidates[-1]
+
+    # ------------------------------------------------------------------
+    # Releases
+    # ------------------------------------------------------------------
+
+    def releases(self, full_name: str, page: int = 0, size: int = 30) -> Page:
+        return _page(
+            self._json(
+                "GET",
+                project_api_path(full_name) + "/release",
+                params={"page": page, "size": size},
+            ),
+            ("releaseTagModelList",),
+        )
+
+    def release(self, full_name: str, release_uuid: str) -> dict:
+        data = self._json("GET", project_api_path(full_name) + f"/release/{_p(release_uuid)}")
+        if not isinstance(data, dict):
+            raise ApiError("GitFlic вернул неожиданные сведения о релизе.")
+        return data
+
+    # ------------------------------------------------------------------
+    # CI/CD pipelines and jobs (read only)
+    # ------------------------------------------------------------------
+
+    def pipelines(
+        self,
+        full_name: str,
+        *,
+        branch: str | None = None,
+        tag: str | None = None,
+        page: int = 0,
+        size: int = 30,
+    ) -> Page:
+        params: dict[str, Any] = {"page": page, "size": size}
+        if branch:
+            params["branch"] = branch
+        if tag:
+            params["tag"] = tag
+        return _page(
+            self._json("GET", project_api_path(full_name) + "/cicd/pipeline", params=params),
+            ("restPipelineModelList",),
+        )
+
+    def pipeline_jobs(
+        self,
+        full_name: str,
+        pipeline_local_id: int | str,
+        page: int = 0,
+        size: int = 100,
+    ) -> Page:
+        return _page(
+            self._json(
+                "GET",
+                project_api_path(full_name) + f"/cicd/pipeline/{_p(pipeline_local_id)}/jobs",
+                params={"page": page, "size": size},
+            ),
+            ("restPipelineJobModelList",),
+        )
+
+    def job(self, full_name: str, local_id: int | str) -> dict:
+        data = self._json("GET", project_api_path(full_name) + f"/cicd/job/{_p(local_id)}")
+        if not isinstance(data, dict):
+            raise ApiError("GitFlic вернул неожиданные сведения о задаче CI/CD.")
+        return data
 
     # ------------------------------------------------------------------
     # Pagination helper

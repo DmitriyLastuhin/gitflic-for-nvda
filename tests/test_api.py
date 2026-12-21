@@ -14,6 +14,9 @@ from gitflicForNVDA.api import (
     Page,
     friendly_http_error,
     issue_edit_body,
+    job_web_url,
+    pipeline_web_url,
+    release_web_url,
 )
 
 
@@ -449,6 +452,64 @@ class GitFlicClientTests(unittest.TestCase):
         page = client.merge_request_changes("o/p", 3)
         self.assertEqual(page.items[0]["filePath"], "a")
         self.assertEqual(requester.calls[0]["url"], "https://api.gitflic.ru/project/o/p/merge-request/3/changes")
+
+    def test_releases_page_and_detail(self):
+        payload = {
+            "_embedded": {"releaseTagModelList": [{"id": "r1", "title": "Релиз"}]},
+            "page": {"number": 0, "size": 10, "totalElements": 15, "totalPages": 2},
+        }
+        client, requester, _ = self.make_client(
+            FakeResponse(data=payload),
+            FakeResponse(data={"id": "r1", "title": "Релиз", "attachmentFiles": []}),
+        )
+        page = client.releases("o/p", page=1, size=10)
+        self.assertEqual(page.items[0]["title"], "Релиз")
+        self.assertTrue(page.has_next)
+        self.assertEqual(requester.calls[0]["url"], "https://api.gitflic.ru/project/o/p/release")
+        self.assertEqual(requester.calls[0]["params"], {"page": 1, "size": 10})
+        release = client.release("o/p", "r1")
+        self.assertEqual(release["id"], "r1")
+        self.assertEqual(requester.calls[1]["url"], "https://api.gitflic.ru/project/o/p/release/r1")
+
+    def test_pipelines_jobs_and_job_detail(self):
+        pipelines_payload = {
+            "_embedded": {"restPipelineModelList": [{"localId": 7, "status": "SUCCESS"}]},
+            "page": {"number": 0, "size": 10, "totalElements": 1, "totalPages": 1},
+        }
+        jobs_payload = {
+            "_embedded": {"restPipelineJobModelList": [{"localId": 3, "name": "build"}]},
+            "page": {"number": 0, "size": 100, "totalElements": 1, "totalPages": 1},
+        }
+        client, requester, _ = self.make_client(
+            FakeResponse(data=pipelines_payload),
+            FakeResponse(data=jobs_payload),
+            FakeResponse(data={"localId": 3, "name": "build", "status": "FAILED"}),
+        )
+        page = client.pipelines("o/p", branch="feature/x", page=1, size=10)
+        self.assertEqual(page.items[0]["localId"], 7)
+        self.assertEqual(requester.calls[0]["url"], "https://api.gitflic.ru/project/o/p/cicd/pipeline")
+        self.assertEqual(
+            requester.calls[0]["params"],
+            {"page": 1, "size": 10, "branch": "feature/x"},
+        )
+        jobs = client.pipeline_jobs("o/p", 7, page=0, size=100)
+        self.assertEqual(jobs.items[0]["name"], "build")
+        self.assertEqual(
+            requester.calls[1]["url"],
+            "https://api.gitflic.ru/project/o/p/cicd/pipeline/7/jobs",
+        )
+        job = client.job("o/p", 3)
+        self.assertEqual(job["status"], "FAILED")
+        self.assertEqual(requester.calls[2]["url"], "https://api.gitflic.ru/project/o/p/cicd/job/3")
+
+    def test_pipelines_tag_filter_and_web_urls(self):
+        payload = {"_embedded": {"restPipelineModelList": []}, "page": {"number": 0, "size": 30, "totalElements": 0, "totalPages": 0}}
+        client, requester, _ = self.make_client(FakeResponse(data=payload))
+        client.pipelines("o/p", tag="v1.2.3")
+        self.assertEqual(requester.calls[0]["params"], {"page": 0, "size": 30, "tag": "v1.2.3"})
+        self.assertEqual(release_web_url("o/p", "rel uuid"), "https://gitflic.ru/project/o/p/release/rel%20uuid")
+        self.assertEqual(pipeline_web_url("o/p", 7), "https://gitflic.ru/project/o/p/ci-cd/pipeline/7/")
+        self.assertEqual(job_web_url("o/p", 3), "https://gitflic.ru/project/o/p/ci-cd/job/3/")
 
 
 if __name__ == "__main__":

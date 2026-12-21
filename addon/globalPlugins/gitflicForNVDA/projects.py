@@ -194,6 +194,8 @@ class ProjectBrowserDialog(PagedListDialog):
             ("Задачи", self._show_issues, False),
             ("Запросы на слияние", self._show_requests, False),
             ("Коммиты", self._show_commits, False),
+            ("Релизы", self._show_releases, False),
+            ("CI/CD", self._show_pipelines, False),
             ("О проекте", self._about, False),
         ]
         super().__init__(
@@ -302,6 +304,16 @@ class ProjectBrowserDialog(PagedListDialog):
 
     def _show_commits(self, dialog, item):
         show_modal(CommitsDialog(self, self.full_name, self.branch))
+
+    def _show_releases(self, dialog, item):
+        from .releases import ReleasesDialog
+
+        show_modal(ReleasesDialog(self, self.full_name))
+
+    def _show_pipelines(self, dialog, item):
+        from .cicd import PipelinesDialog
+
+        show_modal(PipelinesDialog(self, self.full_name))
 
     def _about(self, dialog, item):
         buttons = [

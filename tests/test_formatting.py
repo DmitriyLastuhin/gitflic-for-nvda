@@ -175,6 +175,74 @@ class FormattingTests(unittest.TestCase):
         self.assertIn("Ваше одобрение: есть", f.format_mr_text(mr, my_approval=True))
         self.assertIn("Ваше одобрение: нет", f.format_mr_text(mr, my_approval=False))
 
+    def test_release_label_and_text(self):
+        release = {
+            "id": "r1",
+            "title": "Новый выпуск",
+            "tagName": "v1.0",
+            "preRelease": False,
+            "commitId": "abc123",
+            "createdAt": "2026-12-21T12:00:00Z",
+            "updatedAt": "2026-12-21T13:00:00Z",
+            "description": "<h2>Что нового</h2>\n\nИсправлена ошибка.",
+            "attachmentFiles": [
+                {"name": "release.zip", "size": 2048, "hashSha256": "ff00"},
+            ],
+        }
+        label = f.format_release_label(release)
+        self.assertIn("Тег v1.0: Новый выпуск", label)
+        self.assertIn("Стабильный релиз", label)
+        text = f.format_release_text(release)
+        self.assertIn("Релиз: Новый выпуск", text)
+        self.assertIn("Тип: стабильный релиз.", text)
+        self.assertIn("Коммит: abc123", text)
+        self.assertIn("Что нового", text)
+        self.assertIn("Исправлена ошибка.", text)
+        self.assertNotIn("<h2>", text)
+        self.assertIn("Вложений: 1.", text)
+        self.assertIn("release.zip. Размер: 2,0 КБ.", text)
+        self.assertIn("SHA-256: ff00", text)
+        self.assertIn("Вложений нет.", f.format_release_text({"title": "Пустой", "attachmentFiles": []}))
+
+    def test_pipeline_and_job_formatting(self):
+        pipeline = {
+            "localId": 7,
+            "status": "SUCCESS",
+            "duration": 75,
+            "commitId": "abc123",
+            "ref": "master",
+            "source": "PUSH",
+            "createdAt": "2026-12-21T12:00:00Z",
+            "startedAt": "2026-12-21T12:00:01Z",
+            "finishedAt": "2026-12-21T12:00:16Z",
+        }
+        label = f.format_pipeline_label(pipeline)
+        self.assertIn("Конвейер №7: Успешно.", label)
+        self.assertIn("Ветка или тег: master", label)
+        text = f.format_pipeline_text(pipeline)
+        self.assertIn("Источник запуска: отправка коммитов.", text)
+        self.assertIn("Длительность: 1 мин 15 с.", text)
+        warning = {"localId": 8, "status": "WARNING", "failureReason": "CONFIG_ERROR", "ref": "add/guide"}
+        self.assertIn("Причина: ошибка конфигурации.", f.format_pipeline_text(warning))
+        self.assertEqual(f.format_pipeline_status("SOMETHING"), "SOMETHING")
+        job = {
+            "localId": 3,
+            "name": "build",
+            "stageName": "build",
+            "status": "FAILED",
+            "ref": "master",
+            "pipelineLocalId": 7,
+            "startedAt": "2026-12-21T12:00:01Z",
+            "finishedAt": "2026-12-21T12:00:16Z",
+        }
+        job_label = f.format_job_label(job)
+        self.assertIn("Задача №3: build.", job_label)
+        self.assertIn("Стадия: build.", job_label)
+        self.assertIn("Ошибка.", job_label)
+        job_text = f.format_job_text(job)
+        self.assertIn("Конвейер: №7", job_text)
+        self.assertIn("Журнал выполнения API GitFlic не передаёт", job_text)
+
 
 if __name__ == "__main__":
     unittest.main()

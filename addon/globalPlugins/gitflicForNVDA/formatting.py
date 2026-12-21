@@ -515,6 +515,201 @@ def format_mr_text(
     return text
 
 
+_PIPELINE_STATUS_NAMES = {
+    "CREATED": "Создан",
+    "PENDING": "Ожидает",
+    "WAITING_FOR_RESOURCE": "Ждёт исполнителя",
+    "RUNNING": "Выполняется",
+    "SUCCESS": "Успешно",
+    "FAILED": "Ошибка",
+    "CANCELED": "Отменён",
+    "CANCELLED": "Отменён",
+    "SKIPPED": "Пропущен",
+    "MANUAL": "Ручной запуск",
+    "WARNING": "Предупреждение",
+}
+
+_PIPELINE_SOURCE_NAMES = {
+    "PUSH": "отправка коммитов",
+    "TRIGGER": "триггер",
+    "SCHEDULE": "расписание",
+    "WEB": "веб-интерфейс",
+    "API": "API",
+    "PARENT_PIPELINE": "родительский конвейер",
+    "MERGE_REQUEST_EVENT": "событие запроса на слияние",
+}
+
+_FAILURE_REASON_NAMES = {
+    "CONFIG_ERROR": "ошибка конфигурации",
+}
+
+
+def format_pipeline_status(value: Any) -> str:
+    if isinstance(value, dict):
+        ident = str(value.get("id") or "").strip().upper()
+        if ident in _PIPELINE_STATUS_NAMES:
+            return _PIPELINE_STATUS_NAMES[ident]
+        title = str(value.get("title") or "").strip()
+        if title:
+            return title
+        value = ident
+    text = str(value or "").strip()
+    if not text:
+        return "состояние неизвестно"
+    return _PIPELINE_STATUS_NAMES.get(text.upper(), text)
+
+
+def _format_duration(value: Any) -> str:
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return ""
+    if seconds < 0:
+        return ""
+    total = int(round(seconds))
+    hours, remainder = divmod(total, 3600)
+    minutes, secs = divmod(remainder, 60)
+    parts = []
+    if hours:
+        parts.append(f"{hours} ч")
+    if minutes:
+        parts.append(f"{minutes} мин")
+    if secs or not parts:
+        parts.append(f"{secs} с")
+    return " ".join(parts)
+
+
+def format_release_label(release: dict) -> str:
+    release = release if isinstance(release, dict) else {}
+    title = str(release.get("title") or "Без названия").strip()
+    tag = str(release.get("tagName") or "").strip()
+    pieces = [f"Тег {tag}: {title}" if tag else f"Релиз: {title}"]
+    if release.get("preRelease") is True:
+        pieces.append("Предварительный релиз")
+    elif release.get("preRelease") is False:
+        pieces.append("Стабильный релиз")
+    created = format_date(release.get("createdAt"), "")
+    if created:
+        pieces.append(f"Создан {created}")
+    return ". ".join(pieces) + "."
+
+
+def format_release_text(release: dict) -> str:
+    release = release if isinstance(release, dict) else {}
+    title = str(release.get("title") or "Без названия").strip()
+    tag = str(release.get("tagName") or "").strip()
+    lines = [f"Релиз: {title}", f"Тег: {tag or 'не указан'}"]
+    if release.get("preRelease") is True:
+        lines.append("Тип: предварительный релиз.")
+    elif release.get("preRelease") is False:
+        lines.append("Тип: стабильный релиз.")
+    commit = str(release.get("commitId") or "").strip()
+    if commit:
+        lines.append(f"Коммит: {commit}")
+    created = format_datetime(release.get("createdAt"))
+    updated = format_datetime(release.get("updatedAt"))
+    if created != "дата неизвестна":
+        lines.append(f"Создан: {created}")
+    if updated != "дата неизвестна":
+        lines.append(f"Изменён: {updated}")
+    description = markdown_to_text(release.get("description"))
+    lines.extend(["", "Описание:", description or "Описание не заполнено.", ""])
+    files = [
+        item for item in (release.get("attachmentFiles") or []) if isinstance(item, dict)
+    ]
+    if not files:
+        lines.append("Вложений нет.")
+    else:
+        lines.append(f"Вложений: {len(files)}.")
+        for index, item in enumerate(files, 1):
+            name = str(item.get("name") or "без имени").strip()
+            size = format_size(item.get("size")) if item.get("size") is not None else "размер неизвестен"
+            lines.append(f"{index}. {name}. Размер: {size}.")
+            sha256 = str(item.get("hashSha256") or "").strip()
+            if sha256:
+                lines.append(f"   SHA-256: {sha256}")
+    return "\n".join(lines).rstrip()
+
+
+def format_pipeline_label(pipeline: dict) -> str:
+    pipeline = pipeline if isinstance(pipeline, dict) else {}
+    local_id = pipeline.get("localId", "?")
+    status = format_pipeline_status(pipeline.get("status"))
+    ref = str(pipeline.get("ref") or "не указана").strip()
+    pieces = [f"Конвейер №{local_id}: {status}. Ветка или тег: {ref}."]
+    failure = str(pipeline.get("failureReason") or "").strip()
+    if failure:
+        pieces.append(f"Причина: {_FAILURE_REASON_NAMES.get(failure.upper(), failure)}.")
+    created = format_date(pipeline.get("createdAt"), "")
+    if created:
+        pieces.append(f"Создан {created}.")
+    return " ".join(pieces)
+
+
+def format_pipeline_text(pipeline: dict) -> str:
+    pipeline = pipeline if isinstance(pipeline, dict) else {}
+    local_id = pipeline.get("localId", "?")
+    lines = [
+        f"Конвейер №{local_id}",
+        f"Статус: {format_pipeline_status(pipeline.get('status'))}",
+    ]
+    failure = str(pipeline.get("failureReason") or "").strip()
+    if failure:
+        lines.append(f"Причина: {_FAILURE_REASON_NAMES.get(failure.upper(), failure)}.")
+    lines.append(f"Ветка или тег: {str(pipeline.get('ref') or 'не указана').strip()}")
+    commit = str(pipeline.get("commitId") or "").strip()
+    if commit:
+        lines.append(f"Коммит: {commit}")
+    source = str(pipeline.get("source") or "").strip()
+    if source:
+        lines.append(f"Источник запуска: {_PIPELINE_SOURCE_NAMES.get(source.upper(), source)}.")
+    for label, key in (("Создан", "createdAt"), ("Начат", "startedAt"), ("Завершён", "finishedAt")):
+        value = format_datetime(pipeline.get(key))
+        if value != "дата неизвестна":
+            lines.append(f"{label}: {value}.")
+    duration = _format_duration(pipeline.get("duration"))
+    if duration:
+        lines.append(f"Длительность: {duration}.")
+    lines.append("Журналы задач доступны на сайте GitFlic: API GitFlic не отдаёт их текст.")
+    return "\n".join(lines).rstrip()
+
+
+def format_job_label(job: dict) -> str:
+    job = job if isinstance(job, dict) else {}
+    local_id = job.get("localId", "?")
+    name = str(job.get("name") or "Без названия").strip()
+    parts = [f"Задача №{local_id}: {name}."]
+    stage = str(job.get("stageName") or "").strip()
+    if stage:
+        parts.append(f"Стадия: {stage}.")
+    parts.append(f"{format_pipeline_status(job.get('status'))}.")
+    return " ".join(parts)
+
+
+def format_job_text(job: dict) -> str:
+    job = job if isinstance(job, dict) else {}
+    local_id = job.get("localId", "?")
+    name = str(job.get("name") or "Без названия").strip()
+    lines = [
+        f"Задача №{local_id}: {name}",
+        f"Статус: {format_pipeline_status(job.get('status'))}",
+        f"Стадия: {str(job.get('stageName') or 'не указана').strip()}",
+        f"Ветка или тег: {str(job.get('ref') or 'не указана').strip()}",
+    ]
+    pipeline_local_id = job.get("pipelineLocalId")
+    if pipeline_local_id is not None:
+        lines.append(f"Конвейер: №{pipeline_local_id}")
+    for label, key in (("Начата", "startedAt"), ("Завершена", "finishedAt")):
+        value = format_datetime(job.get(key))
+        if value != "дата неизвестна":
+            lines.append(f"{label}: {value}.")
+    expires = format_datetime(job.get("artifactsExpireAt"))
+    if expires != "дата неизвестна":
+        lines.append(f"Артефакты хранятся до: {expires}.")
+    lines.append("Журнал выполнения API GitFlic не передаёт. Откройте задачу в браузере.")
+    return "\n".join(lines).rstrip()
+
+
 def is_probably_binary_path(path: str) -> bool:
     name = str(path or "").rsplit("/", 1)[-1]
     if "." not in name or name.startswith("."):
