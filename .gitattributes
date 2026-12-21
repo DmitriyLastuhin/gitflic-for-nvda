@@ -1,0 +1,14 @@
+* text=auto eol=lf
+
+*.py text eol=lf diff=python
+*.md text eol=lf diff=markdown
+*.html text eol=lf diff=html
+*.ini text eol=lf
+*.txt text eol=lf
+
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+*.docx binary
+*.nvda-addon binary
