@@ -152,7 +152,7 @@ class MainMenuDialog(AccessibleDialog):
         from .core import TextViewDialog, show_modal
 
         text = (
-            "GitFlic для NVDA, версия 0.2.0.\n\n"
+            "GitFlic для NVDA, версия 0.2.1.\n\n"
             "Доступная работа с GitFlic через обычные окна NVDA: проекты, файлы, коммиты, "
             "задачи и запросы на слияние.\n\n"
             "Дополнение использует официальный REST API GitFlic. API-токен хранится зашифрованным "
@@ -173,41 +173,41 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         super().__init__()
         self._open = False
         self._quiet_until = 0.0
-        self._prefsItem = None
+        self._toolsItem = None
         register_prefs()
         from .settings import GitFlicSettingsPanel
 
         self._panel = GitFlicSettingsPanel
         if self._panel not in NVDASettingsDialog.categoryClasses:
             NVDASettingsDialog.categoryClasses.append(self._panel)
-        self._addPreferencesMenuItem()
+        self._addToolsMenuItem()
 
-    def _addPreferencesMenuItem(self):
+    def _addToolsMenuItem(self):
         try:
             tray = gui.mainFrame.sysTrayIcon
-            self._prefsItem = tray.preferencesMenu.Append(wx.ID_ANY, "GitFlic для NVDA")
-            tray.Bind(wx.EVT_MENU, self._onPreferencesMenuItem, self._prefsItem)
+            self._toolsItem = tray.toolsMenu.Append(wx.ID_ANY, "GitFlic для NVDA")
+            tray.Bind(wx.EVT_MENU, self._onToolsMenuItem, self._toolsItem)
         except Exception:
-            self._prefsItem = None
-            log.debugWarning("GitFlic for NVDA: could not add the Preferences menu item", exc_info=True)
+            self._toolsItem = None
+            log.debugWarning("GitFlic for NVDA: could not add the Tools menu item", exc_info=True)
 
-    def _removePreferencesMenuItem(self):
-        if self._prefsItem is None:
+    def _removeToolsMenuItem(self):
+        if self._toolsItem is None:
             return
         try:
             tray = gui.mainFrame.sysTrayIcon
-            tray.Unbind(wx.EVT_MENU, source=self._prefsItem)
-            tray.preferencesMenu.Remove(self._prefsItem)
+            tray.Unbind(wx.EVT_MENU, source=self._toolsItem)
+            tray.toolsMenu.Remove(self._toolsItem)
         except Exception:
-            log.debugWarning("GitFlic for NVDA: could not remove the Preferences menu item", exc_info=True)
-        self._prefsItem = None
+            log.debugWarning("GitFlic for NVDA: could not remove the Tools menu item", exc_info=True)
+        self._toolsItem = None
 
-    def _onPreferencesMenuItem(self, event):
+    def _onToolsMenuItem(self, event):
         wx.CallAfter(self._guard, self._open_main_menu)
 
     def terminate(self):
         try:
-            self._removePreferencesMenuItem()
+            self._removeToolsMenuItem()
             if self._panel in NVDASettingsDialog.categoryClasses:
                 NVDASettingsDialog.categoryClasses.remove(self._panel)
             shutdown()

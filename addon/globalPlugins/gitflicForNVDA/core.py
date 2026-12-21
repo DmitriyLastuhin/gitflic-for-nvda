@@ -782,7 +782,7 @@ class PagedListDialog(AccessibleDialog):
         event.Skip()
 
     def _on_context_menu(self, event):
-        entries = [(action[0], lambda a=action: self.run_action(a)) for a in self.actions]
+        entries = [(action[0], lambda a=action: self.run_action(a)) for action in self.actions]
         if entries:
             self.popup_menu(entries)
 

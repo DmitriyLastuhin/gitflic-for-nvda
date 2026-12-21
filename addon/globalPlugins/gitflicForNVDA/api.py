@@ -19,7 +19,7 @@ import requests
 
 API_ROOT = "https://api.gitflic.ru"
 WEB_ROOT = "https://gitflic.ru"
-USER_AGENT = "GitFlicForNVDA/0.2.0"
+USER_AGENT = "GitFlicForNVDA/0.2.1"
 DEFAULT_TIMEOUT = (10, 45)
 RETRYABLE_STATUS = frozenset({429, 502, 503, 504})
 MAX_RETRIES = 2
