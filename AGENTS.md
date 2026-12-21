@@ -39,7 +39,11 @@
 - Тесты, требующие NVDA, выполнять **только на портабельной сборке** в
   `C:\NVDA` (NVDA 2026.3.3, профиль `C:\NVDA\userConfig`): в ней установлено
   дополнение 0.1.0 и сохранён токен пользователя. Ярлык в песочнице —
-  `D:\VibeCoding\start-nvda.lnk` → `C:\NVDA\nvda.exe`.
+  `D:\VibeCoding\start-nvda.lnk` → `C:\NVDA\nvda.exe`. Прямой запуск из
+  песочницы DSH падает при старте NVDA с `PermissionError: [WinError 5]`
+  (см. `C:\NVDA\nvda.log`); снаружи песочницы портабельная NVDA запускается.
+  Если запустить её из агента не получается, попросить пользователя открыть
+  NVDA и продолжить проверку.
 - После изменений обновлять `CHANGELOG.md`, `README.md`, встроенную справку
   `addon\doc\ru\readme.html`, а также `docs\VERIFICATION.md` и
   `docs\ROADMAP.md` — по факту, с честным разделением проверенного и
