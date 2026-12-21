@@ -8,6 +8,8 @@
 - Корень: `D:\VibeCoding\gitflic-for-nvda`.
 - Текущая версия — **0.4.0**; установочный архив —
   `dist\gitflicForNVDA-0.4.0.nvda-addon`.
+- Опубликованный релиз 0.4.0 и тег `v0.4.0`:
+  `https://gitflic.ru/project/lastuhin/gitflic-for-nvda/release/3cd53a9f-5207-4fe0-8b84-9bd5a0621071`.
 - Ветка ежедневной работы — `master`; удалённый репозиторий —
   `git@gitflic.ru:lastuhin/gitflic-for-nvda.git`.
 - Новый выпуск (архив, тег, публикация) — только по прямой просьбе пользователя.

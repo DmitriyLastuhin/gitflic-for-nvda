@@ -69,6 +69,19 @@
 совпали с резервной копией), тестовое дополнение удалено, портабельная NVDA
 снова запущена.
 
+## Публикация 0.4.0
+
+21 декабря 2026 года создан и отправлен аннотированный тег `v0.4.0`
+(коммит `7ef153ea4a1ff4e3ce76b4f9c4a82a844389ee9b`). Через
+`POST /project/lastuhin/gitflic-for-nvda/release` опубликован релиз
+`GitFlic для NVDA 0.4.0` (UUID
+`3cd53a9f-5207-4fe0-8b84-9bd5a0621071`, тег `v0.4.0`, не предрелиз):
+`https://gitflic.ru/project/lastuhin/gitflic-for-nvda/release/3cd53a9f-5207-4fe0-8b84-9bd5a0621071`.
+К релизу через multipart-загрузку приложен `gitflicForNVDA-0.4.0.nvda-addon`
+(68 919 байт, SHA-256
+`8d7882fc2664bbe75f75e354867b0b39caa3aebd695b0c4d7ee051ea888f315d`);
+последующий GET релиза подтвердил вложение.
+
 ---
 
 # Проверка GitFlic для NVDA 0.3.0
