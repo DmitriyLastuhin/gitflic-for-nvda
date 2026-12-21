@@ -152,7 +152,7 @@ class MainMenuDialog(AccessibleDialog):
         from .core import TextViewDialog, show_modal
 
         text = (
-            "GitFlic для NVDA, версия 0.1.0.\n\n"
+            "GitFlic для NVDA, версия 0.2.0.\n\n"
             "Доступная работа с GitFlic через обычные окна NVDA: проекты, файлы, коммиты, "
             "задачи и запросы на слияние.\n\n"
             "Дополнение использует официальный REST API GitFlic. API-токен хранится зашифрованным "

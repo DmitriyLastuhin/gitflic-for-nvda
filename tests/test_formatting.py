@@ -168,6 +168,13 @@ class FormattingTests(unittest.TestCase):
         self.assertIn("Двоичный файл", text)
         self.assertIn("Показана только часть изменённых файлов", text)
 
+    def test_mr_text_shows_known_approval_state_only_when_known(self):
+        mr = {"localId": 1, "title": "T", "status": {"id": "OPENED"}, "sourceBranch": {"id": "a"}, "targetBranch": {"id": "b"}}
+        text = f.format_mr_text(mr)
+        self.assertNotIn("Ваше одобрение", text)
+        self.assertIn("Ваше одобрение: есть", f.format_mr_text(mr, my_approval=True))
+        self.assertIn("Ваше одобрение: нет", f.format_mr_text(mr, my_approval=False))
+
 
 if __name__ == "__main__":
     unittest.main()

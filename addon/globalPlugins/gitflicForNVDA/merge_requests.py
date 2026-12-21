@@ -39,9 +39,12 @@ class MergeRequestDialog(TextViewDialog):
         self.local_id = local_id
         self.mr: dict | None = None
         self._busy = False
+        self._my_approval: bool | None = None
         self.changed = False
         buttons = [
             ("Добавить комментарий", self.add_comment),
+            ("Одобрить или снять одобрение", self.toggle_approval),
+            ("Изменить заголовок и описание", self.edit_request),
             ("Слить запрос", self.merge_request),
             ("Закрыть запрос", self.close_request),
             ("Открыть в браузере", self.open_in_browser),
@@ -58,10 +61,11 @@ class MergeRequestDialog(TextViewDialog):
         )
         self._merge_button = self.button("Слить запрос")
         self._close_button = self.button("Закрыть запрос")
-        if self._merge_button is not None:
-            self._merge_button.Disable()
-        if self._close_button is not None:
-            self._close_button.Disable()
+        self._approve_button = self.button("Одобрить или снять одобрение")
+        self._edit_button = self.button("Изменить заголовок и описание")
+        for button in (self._merge_button, self._close_button, self._approve_button, self._edit_button):
+            if button is not None:
+                button.Disable()
         self.load()
 
     def load(self) -> None:
@@ -111,7 +115,17 @@ class MergeRequestDialog(TextViewDialog):
                 self._merge_button.Enable(is_open)
             if self._close_button is not None:
                 self._close_button.Enable(is_open)
-            text = format_mr_text(mr, discussions, changes, discussions_truncated)
+            if self._approve_button is not None:
+                self._approve_button.Enable(is_open)
+            if self._edit_button is not None:
+                self._edit_button.Enable(True)
+            text = format_mr_text(
+                mr,
+                discussions,
+                changes,
+                discussions_truncated,
+                my_approval=self._my_approval,
+            )
             if problems:
                 text += "\n\nПримечания:\n" + "\n".join(problems)
             self.set_text(text)
@@ -158,6 +172,94 @@ class MergeRequestDialog(TextViewDialog):
             success,
             "Не удалось добавить комментарий",
             "Отправляю комментарий…",
+        )
+
+    def toggle_approval(self, dialog=None):
+        if not self._ready():
+            return
+        status = str((self.mr.get("status") or {}).get("id") or "").upper()
+        if status != "OPENED":
+            ui.message("Одобрить или снять одобрение можно только у открытого запроса.")
+            return
+        title = str(self.mr.get("title") or "")
+        question = (
+            f"Переключить ваше одобрение запроса №{self.local_id} «{title}»? "
+            "GitFlic не сообщает, стоит ли уже ваше одобрение. Если оно стоит, "
+            "оно будет снято; если нет — запрос будет одобрен."
+        )
+        if not confirm(
+            self,
+            question,
+            "Одобрение запроса",
+            default_no=True,
+        ):
+            self.text.SetFocus()
+            return
+
+        def work():
+            return get_client().toggle_merge_request_approval(self.full_name, self.local_id)
+
+        def success(approved: bool):
+            self._my_approval = approved
+            self.changed = True
+            if approved:
+                ui.message(f"Запрос на слияние №{self.local_id} одобрен.")
+            else:
+                ui.message(f"Одобрение запроса на слияние №{self.local_id} снято.")
+            self.load()
+
+        submit_mutation(
+            self,
+            work,
+            success,
+            "Не удалось изменить одобрение запроса",
+            "Изменяю ваше одобрение запроса…",
+        )
+
+    def edit_request(self, dialog=None):
+        if not self._ready():
+            return
+        current_title = str(self.mr.get("title") or "")
+        current_description = str(self.mr.get("description") or "")
+        values = ask_form(
+            self,
+            f"Изменить запрос на слияние №{self.local_id}",
+            [
+                ("Заголовок запроса:", "title", False, current_title, True),
+                ("Описание запроса:", "description", True, current_description, False),
+            ],
+            ok_label="Сохранить изменения",
+            intro="Будут изменены только заголовок и описание. Ветки, состояние и остальные поля сохранятся.",
+        )
+        if values is None:
+            self.text.SetFocus()
+            return
+        title = values["title"].strip()
+        description = values["description"]
+        if title == current_title and description == current_description:
+            ui.message("Заголовок и описание не изменились.")
+            self.text.SetFocus()
+            return
+
+        def work():
+            return get_client().edit_merge_request(
+                self.full_name,
+                self.local_id,
+                title=title,
+                description=description,
+            )
+
+        def success(result):
+            self.changed = True
+            ui.message("Запрос на слияние сохранён.")
+            self.load()
+
+        submit_mutation(
+            self,
+            work,
+            success,
+            "Не удалось изменить запрос на слияние",
+            "Сохраняю запрос на слияние…",
         )
 
     def merge_request(self, dialog=None):
@@ -251,6 +353,7 @@ def show_merge_request(parent, full_name: str, local_id: int | str) -> None:
 class MergeRequestsDialog(PagedListDialog):
     def __init__(self, parent, full_name: str):
         self.full_name = full_name
+        self._busy = False
         page_size = items_per_page()
         labels = [label for label, _status in MR_STATUS_FILTERS]
 
@@ -265,7 +368,7 @@ class MergeRequestsDialog(PagedListDialog):
                 size=page_size,
             )
 
-        actions = [("Открыть", self._open)]
+        actions = [("Открыть", self._open), ("Новый запрос", self._new, False)]
         super().__init__(
             parent,
             f"Запросы на слияние GitFlic — {full_name}",
@@ -285,3 +388,107 @@ class MergeRequestsDialog(PagedListDialog):
         show_modal(request)
         if request.changed and self.alive:
             self.reload()
+
+    def _new(self, dialog, item):
+        if self._busy:
+            ui.message("Предыдущее действие ещё выполняется. Подождите.")
+            return
+        self._busy = True
+        ui.message("Загружаю ветки для нового запроса…")
+
+        def work():
+            client = get_client()
+            project = client.project(self.full_name)
+            branches = client.branches_all(self.full_name)
+            return project, branches
+
+        def done(outcome: Outcome):
+            self._busy = False
+            if not outcome.ok:
+                report_ui_error(self, "Не удалось подготовить новый запрос", str(outcome.error))
+                return
+            project, branches = outcome.value
+            self._new_with_branches(project, branches)
+
+        self.run(work, done)
+
+    def _new_with_branches(self, project, branches) -> None:
+        names: list[str] = []
+        default_branch = ""
+        for branch in branches or []:
+            if isinstance(branch, dict):
+                name = str(branch.get("name") or branch.get("title") or "").strip()
+                if branch.get("default"):
+                    default_branch = name
+            else:
+                name = str(branch or "").strip()
+            if name and name not in names:
+                names.append(name)
+        if not default_branch and isinstance(project, dict):
+            default_branch = str(project.get("defaultBranch") or "").strip()
+        if default_branch not in names:
+            default_branch = names[0] if names else ""
+        if len(names) < 2:
+            ui.message(
+                "В проекте меньше двух веток. Сначала создайте ветку с изменениями, "
+                "затем повторите."
+            )
+            return
+        target_index = names.index(default_branch)
+        source_index = next(index for index in range(len(names)) if index != target_index)
+        title_value = ""
+        description_value = ""
+        while True:
+            values = ask_form(
+                self,
+                f"Новый запрос на слияние — {self.full_name}",
+                [
+                    ("Название запроса:", "title", False, title_value, True),
+                    ("Описание запроса:", "description", True, description_value, False),
+                ],
+                choices=[
+                    ("Исходная ветка:", "source", names, source_index),
+                    ("Целевая ветка:", "target", names, target_index),
+                ],
+                ok_label="Создать запрос",
+                intro=(
+                    f"Новый запрос на слияние в проекте {self.full_name}. "
+                    "Выберите ветку с изменениями и ветку, в которую их нужно слить."
+                ),
+            )
+            if values is None:
+                self.listbox.SetFocus()
+                return
+            source = names[values["source"]]
+            target = names[values["target"]]
+            if source != target:
+                break
+            ui.message("Исходная и целевая ветки должны различаться. Выберите другие ветки.")
+            title_value = values["title"]
+            description_value = values["description"]
+        title = values["title"].strip()
+        description = values["description"]
+
+        def work():
+            return get_client().create_merge_request(
+                self.full_name,
+                title,
+                description,
+                source,
+                target,
+            )
+
+        def success(result):
+            number = result.get("localId", "?") if isinstance(result, dict) else "?"
+            ui.message(f"Запрос на слияние №{number} создан.")
+            if self._choice_controls:
+                self._choice_controls[0].SetSelection(0)
+            self.load(1)
+
+        submit_mutation(
+            self,
+            work,
+            success,
+            "Не удалось создать запрос на слияние",
+            "Создаю запрос на слияние…",
+        )

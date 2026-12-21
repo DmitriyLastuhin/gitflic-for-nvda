@@ -19,7 +19,7 @@ import requests
 
 API_ROOT = "https://api.gitflic.ru"
 WEB_ROOT = "https://gitflic.ru"
-USER_AGENT = "GitFlicForNVDA/0.1.0"
+USER_AGENT = "GitFlicForNVDA/0.2.0"
 DEFAULT_TIMEOUT = (10, 45)
 RETRYABLE_STATUS = frozenset({429, 502, 503, 504})
 MAX_RETRIES = 2
@@ -160,7 +160,13 @@ def friendly_http_error(status: int, data: Any = None) -> ApiError:
     elif status == 406:
         message = "GitFlic не может вернуть эти данные в текстовом виде."
     elif status == 409:
-        message = "Действие конфликтует с текущим состоянием объекта. Обновите данные и попробуйте снова."
+        if "MergeRequestAlreadyExistsException" in detail:
+            message = (
+                "Запрос на слияние с такими ветками уже существует. "
+                "Обновите список запросов и откройте его."
+            )
+        else:
+            message = "Действие конфликтует с текущим состоянием объекта. Обновите данные и попробуйте снова."
     elif status == 422:
         message = "GitFlic отклонил данные: проверьте обязательные поля."
     elif status == 429:
@@ -717,6 +723,152 @@ class GitFlicClient:
             raise ApiError("GitFlic не вернул сведения о закрытом запросе на слияние.")
         return data
 
+    def toggle_merge_request_approval(self, full_name: str, local_id: int | str) -> bool:
+        """Toggle the current user's approval and return its new state.
+
+        GitFlic offers one documented endpoint for both approving and
+        withdrawing approval; its ``approved`` field is the resulting state.
+        """
+        data = self._json(
+            "POST",
+            project_api_path(full_name) + f"/merge-request/{_p(local_id)}/approve",
+            body={},
+        )
+        if not isinstance(data, dict) or not isinstance(data.get("approved"), bool):
+            raise ApiError("GitFlic не вернул состояние одобрения запроса на слияние.")
+        return data["approved"]
+
+    def edit_merge_request(
+        self,
+        full_name: str,
+        local_id: int | str,
+        *,
+        title: str | None = None,
+        description: str | None = None,
+    ) -> dict:
+        """Change the title and/or description, preserving the other fields."""
+        if title is None and description is None:
+            raise ValueError("Не указаны изменения запроса на слияние.")
+        current = self.merge_request(full_name, local_id)
+        body = merge_request_edit_body(current, title=title, description=description)
+        data = self._json(
+            "PUT",
+            project_api_path(full_name) + "/merge-request",
+            body=body,
+        )
+        if not isinstance(data, dict):
+            raise ApiError("GitFlic не вернул изменённый запрос на слияние.")
+        return data
+
+    def create_merge_request(
+        self,
+        full_name: str,
+        title: str,
+        description: str,
+        source_branch: str,
+        target_branch: str,
+        *,
+        squash_commit: bool = False,
+        remove_source_branch: bool = False,
+    ) -> dict:
+        """Create a merge request between existing branches of one project.
+
+        At the time of testing GitFlic created the request but answered HTTP
+        500 (NullPointerException).  Therefore, after that error we check
+        whether a new matching open request has actually appeared.  The
+        non-idempotent POST is never repeated automatically: a duplicate
+        attempt is rejected by GitFlic with 409.
+        """
+        title = str(title or "").strip()
+        if not title:
+            raise ValueError("Название запроса на слияние не может быть пустым.")
+        source_branch = str(source_branch or "").strip()
+        target_branch = str(target_branch or "").strip()
+        if not source_branch or not target_branch:
+            raise ValueError("Укажите исходную и целевую ветки.")
+        if source_branch == target_branch:
+            raise ValueError("Исходная и целевая ветки должны различаться.")
+        project = self.project(full_name)
+        project_id = project.get("id") if isinstance(project, dict) else None
+        if not project_id:
+            raise ApiError("GitFlic не вернул идентификатор проекта.")
+        body = {
+            "title": title,
+            "description": str(description or ""),
+            "sourceBranch": {"id": source_branch},
+            "targetBranch": {"id": target_branch},
+            "sourceProject": {"id": project_id},
+            "targetProject": {"id": project_id},
+            "squashCommit": bool(squash_commit),
+            "removeSourceBranch": bool(remove_source_branch),
+            "assignedUsers": [],
+        }
+        known_ids = self._open_merge_request_ids(full_name)
+        try:
+            data = self._json(
+                "POST",
+                project_api_path(full_name) + "/merge-request",
+                body=body,
+            )
+        except ApiError as error:
+            if error.status != 500:
+                raise
+            created = self._find_new_open_merge_request(
+                full_name, known_ids, title, source_branch, target_branch
+            )
+            if created is not None:
+                return created
+            raise
+        if not isinstance(data, dict):
+            raise ApiError("GitFlic не вернул сведения о созданном запросе на слияние.")
+        return data
+
+    def _open_merge_request_ids(self, full_name: str) -> set[str]:
+        items, _truncated = self._collect(
+            lambda number: self.merge_requests(full_name, status="OPENED", page=number, size=100),
+            max_items=1000,
+        )
+        return {
+            str(item.get("localId"))
+            for item in items
+            if isinstance(item, dict) and item.get("localId") is not None
+        }
+
+    def _find_new_open_merge_request(
+        self,
+        full_name: str,
+        known_ids: set[str],
+        title: str,
+        source_branch: str,
+        target_branch: str,
+    ) -> dict | None:
+        try:
+            items, _truncated = self._collect(
+                lambda number: self.merge_requests(full_name, status="OPENED", page=number, size=100),
+                max_items=1000,
+            )
+        except ApiError:
+            return None
+        candidates = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            if str(item.get("localId")) in known_ids:
+                continue
+            if str(item.get("title") or "").strip() != title:
+                continue
+            source = item.get("sourceBranch") if isinstance(item.get("sourceBranch"), dict) else {}
+            target = item.get("targetBranch") if isinstance(item.get("targetBranch"), dict) else {}
+            if str(source.get("id") or "") != source_branch or str(target.get("id") or "") != target_branch:
+                continue
+            candidates.append(item)
+        if not candidates:
+            return None
+        try:
+            return max(candidates, key=lambda item: int(item.get("localId") or 0))
+        except (TypeError, ValueError):
+            return candidates[-1]
+
     # ------------------------------------------------------------------
     # Pagination helper
     # ------------------------------------------------------------------
@@ -793,6 +945,53 @@ def issue_edit_body(
     if labels:
         body["labels"] = labels
     return body
+
+
+def merge_request_edit_body(
+    current: dict,
+    *,
+    title: str | None = None,
+    description: str | None = None,
+) -> dict:
+    """Build the complete body for PUT /merge-request.
+
+    Only the title and description are meant to be editable here.  The
+    target branch and project references are required by the endpoint, so
+    they are copied from the current merge request; the source branch cannot
+    be changed by this operation.  The squash and branch-removal flags are
+    preserved as well.
+    """
+    current = current if isinstance(current, dict) else {}
+    ident = current.get("id")
+    target = current.get("targetBranch") if isinstance(current.get("targetBranch"), dict) else {}
+    source_project = (
+        current.get("sourceProject") if isinstance(current.get("sourceProject"), dict) else {}
+    )
+    target_project = (
+        current.get("targetProject") if isinstance(current.get("targetProject"), dict) else {}
+    )
+    target_id = target.get("id") or target.get("title")
+    source_project_id = source_project.get("id")
+    target_project_id = target_project.get("id")
+    if not ident or not target_id or not source_project_id or not target_project_id:
+        raise ValueError(
+            "GitFlic вернул неполные сведения о запросе на слияние; изменить его нельзя."
+        )
+    new_title = str(current.get("title") or "") if title is None else str(title).strip()
+    if not new_title:
+        raise ValueError("Название запроса на слияние не может быть пустым.")
+    return {
+        "id": ident,
+        "title": new_title,
+        "description": (
+            str(current.get("description") or "") if description is None else str(description)
+        ),
+        "targetBranch": {"id": target_id},
+        "sourceProject": {"id": source_project_id},
+        "targetProject": {"id": target_project_id},
+        "squashCommit": bool(current.get("squashCommit")),
+        "removeSourceBranch": bool(current.get("removeSourceBranch")),
+    }
 
 
 def parse_project_ref(text: str) -> dict:

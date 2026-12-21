@@ -442,12 +442,17 @@ def format_mr_text(
     discussions: list | tuple = (),
     changes: Any = None,
     discussions_truncated: bool = False,
+    my_approval: bool | None = None,
 ) -> str:
     local_id = mr.get("localId", "?")
     lines = [
         f"Запрос на слияние №{local_id}: {mr.get('title') or 'Без названия'}",
         f"Состояние: {status_title(mr.get('status'))}",
     ]
+    if my_approval is True:
+        lines.append("Ваше одобрение: есть (по последнему ответу GitFlic).")
+    elif my_approval is False:
+        lines.append("Ваше одобрение: нет (по последнему ответу GitFlic).")
     author = _display_user(mr.get("createdBy"))
     if author:
         lines.append(f"Автор: {author}")
