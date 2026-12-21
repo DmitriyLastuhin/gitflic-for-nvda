@@ -1,0 +1,300 @@
+import shutil
+import unittest
+import uuid
+from pathlib import Path
+
+from tests.helpers import ROOT, FakeRequester, FakeResponse
+
+import requests
+
+from gitflicForNVDA.api import (
+    ApiError,
+    ChangeSet,
+    GitFlicClient,
+    Page,
+    friendly_http_error,
+    issue_edit_body,
+)
+
+
+class GitFlicClientTests(unittest.TestCase):
+    def make_client(self, *responses):
+        requester = FakeRequester(responses)
+        sleeps = []
+        client = GitFlicClient("test-token", request_func=requester, sleep_func=sleeps.append)
+        return client, requester, sleeps
+
+    def test_identity_request_and_secret_not_in_repr(self):
+        client, requester, _sleeps = self.make_client(FakeResponse(data={"username": "u", "fullName": "Пользователь"}))
+        self.assertEqual(client.me()["username"], "u")
+        call = requester.calls[0]
+        self.assertEqual(call["method"], "GET")
+        self.assertEqual(call["url"], "https://api.gitflic.ru/user/me")
+        self.assertEqual(call["headers"]["Authorization"], "token test-token")
+        self.assertEqual(call["headers"]["Accept"], "application/json")
+        self.assertNotIn("test-token", repr(client))
+        self.assertNotIn("test-token", str(client))
+
+    def test_empty_token_rejected_locally(self):
+        with self.assertRaises(ValueError):
+            GitFlicClient("   ")
+
+    def test_projects_paging_and_query(self):
+        payload = {
+            "_embedded": {"projectList": [{"alias": "p1"}, {"alias": "p2"}]},
+            "page": {"size": 2, "totalElements": 5, "totalPages": 3, "number": 1},
+        }
+        client, requester, _ = self.make_client(FakeResponse(data=payload), FakeResponse(data=payload))
+        page = client.projects("my", page=1, size=2)
+        self.assertEqual([item["alias"] for item in page.items], ["p1", "p2"])
+        self.assertTrue(page.has_next)
+        self.assertEqual((page.number, page.size, page.total_elements, page.total_pages), (1, 2, 5, 3))
+        call = requester.calls[0]
+        self.assertEqual(call["url"], "https://api.gitflic.ru/project/my")
+        self.assertEqual(call["params"], {"page": 1, "size": 2})
+        client.projects("public", query="  gitflic  ", page=0, size=3)
+        call = requester.calls[1]
+        self.assertEqual(call["url"], "https://api.gitflic.ru/project")
+        self.assertEqual(call["params"], {"page": 0, "size": 3, "q": "gitflic"})
+
+    def test_get_retries_on_503_and_honours_retry_after(self):
+        client, requester, sleeps = self.make_client(
+            FakeResponse(503, {"message": "busy"}, headers={"Retry-After": "2"}),
+            FakeResponse(data={"username": "u"}),
+        )
+        self.assertEqual(client.me()["username"], "u")
+        self.assertEqual(len(requester.calls), 2)
+        self.assertEqual(sleeps, [2.0])
+
+    def test_get_retries_network_error_with_backoff(self):
+        client, requester, sleeps = self.make_client(
+            requests.exceptions.ConnectionError("offline"),
+            FakeResponse(data={"username": "u"}),
+        )
+        self.assertEqual(client.me()["username"], "u")
+        self.assertEqual(len(requester.calls), 2)
+        self.assertEqual(sleeps, [0.5])
+
+    def test_get_network_failure_is_friendly(self):
+        client, requester, sleeps = self.make_client(
+            requests.exceptions.ConnectionError("x"),
+            requests.exceptions.ConnectionError("x"),
+            requests.exceptions.ConnectionError("x"),
+        )
+        with self.assertRaises(ApiError) as caught:
+            client.me()
+        self.assertEqual(caught.exception.status, None)
+        self.assertIn("Не удалось связаться с GitFlic", str(caught.exception))
+        self.assertEqual(len(requester.calls), 3)
+        self.assertEqual(sleeps, [0.5, 1.0])
+        self.assertNotIn("test-token", str(caught.exception))
+
+    def test_timeout_message(self):
+        client, requester, sleeps = self.make_client(
+            requests.exceptions.Timeout("t"), requests.exceptions.Timeout("t"), requests.exceptions.Timeout("t")
+        )
+        with self.assertRaises(ApiError) as caught:
+            client.me()
+        self.assertIn("не ответил вовремя", str(caught.exception))
+        self.assertEqual(len(sleeps), 2)
+
+    def test_post_is_not_retried(self):
+        client, requester, sleeps = self.make_client(FakeResponse(503, {"message": "busy"}))
+        with self.assertRaises(ApiError) as caught:
+            client.create_issue("o/p", "Title", "Desc")
+        self.assertEqual(caught.exception.status, 503)
+        self.assertEqual(len(requester.calls), 1)
+        self.assertEqual(sleeps, [])
+
+    def test_http_error_messages(self):
+        self.assertIn("API-токен", str(friendly_http_error(401)))
+        self.assertIn("API-токен", str(friendly_http_error(401, {"message": "token invalid"})))
+        merge_error = friendly_http_error(403, {"type": "x.MergeCheckException.type", "detail": "MergeCheckException"})
+        self.assertIn("не разрешил слияние", str(merge_error))
+        self.assertEqual(merge_error.status, 403)
+        validation = friendly_http_error(422, {"message": "Ошибка валидации", "errors": [{"field": "title", "message": "Слишком короткий"}]})
+        self.assertIn("title: Слишком короткий", str(validation))
+        self.assertIn("код 500", str(friendly_http_error(500)))
+
+    def test_unexpected_json_is_reported(self):
+        client, requester, _ = self.make_client(FakeResponse(200, content=b"<html>oops</html>"))
+        with self.assertRaises(ApiError) as caught:
+            client.me()
+        self.assertIn("неожиданный ответ", str(caught.exception))
+
+    def test_no_content_success_is_none(self):
+        client, requester, _ = self.make_client(FakeResponse(204, content=b""))
+        self.assertIsNone(client._json("DELETE", "/whatever"))
+
+    def test_branch_head_accepts_embedded_or_plain(self):
+        client, requester, _ = self.make_client(
+            FakeResponse(data={"_embedded": {"branchList": [{"name": "main", "lastCommit": {"hash": "abc"}}]}}),
+        )
+        self.assertEqual(client.branch_head("owner/proj", "main"), "abc")
+        call = requester.calls[0]
+        self.assertEqual(call["url"], "https://api.gitflic.ru/project/owner/proj/branch")
+        self.assertEqual(call["params"], {"name": "main"})
+
+    def test_branches_all_paginates_and_deduplicates_nothing(self):
+        def first_page():
+            return {
+                "_embedded": {"branchList": [{"name": "a"}, {"name": "b"}]},
+                "page": {"number": 0, "size": 2, "totalElements": 3, "totalPages": 2},
+            }
+
+        def second_page():
+            return {"_embedded": {"branchList": [{"name": "c"}]}, "page": {"number": 1, "size": 2, "totalElements": 3, "totalPages": 2}}
+
+        client, requester, _ = self.make_client(FakeResponse(data=first_page()), FakeResponse(data=second_page()))
+        self.assertEqual([b["name"] for b in client.branches_all("o/p")], ["a", "b", "c"])
+        self.assertEqual([call["params"]["page"] for call in requester.calls], [0, 1])
+
+    def test_create_issue_body_and_validation(self):
+        client, requester, _ = self.make_client(FakeResponse(data={"localId": 1, "title": "T"}))
+        self.assertEqual(client.create_issue("o/p", " T ", " D ")["localId"], 1)
+        call = requester.calls[0]
+        self.assertEqual(call["method"], "POST")
+        self.assertEqual(call["url"], "https://api.gitflic.ru/project/o/p/issue")
+        self.assertEqual(call["json"], {"title": "T", "description": " D ", "assignedUsers": []})
+        with self.assertRaises(ValueError):
+            client.create_issue("o/p", "   ", "D")
+        self.assertEqual(len(requester.calls), 1)
+
+    def test_edit_issue_reads_current_and_preserves_other_fields(self):
+        current = {
+            "title": "Старое", "description": "Описание", "status": {"id": "OPEN"},
+            "assignedUsers": [{"id": "u1", "username": "alice"}],
+            "labels": [{"id": "l1", "title": "bug"}],
+        }
+
+        def responder(method, url, **kwargs):
+            if method == "GET":
+                return FakeResponse(data=current)
+            return FakeResponse(data={"localId": 9, **current, "title": "Новое", "status": {"id": "CLOSED"}})
+
+        requester = FakeRequester([responder, responder])
+        client = GitFlicClient("test-token", request_func=requester)
+        result = client.edit_issue("o/p", 9, title="Новое", status="CLOSED")
+        self.assertEqual(result["status"], {"id": "CLOSED"})
+        self.assertEqual(requester.calls[0]["method"], "GET")
+        self.assertEqual(requester.calls[1]["method"], "PUT")
+        self.assertEqual(requester.calls[1]["url"], "https://api.gitflic.ru/project/o/p/issue/9/edit")
+        self.assertEqual(
+            requester.calls[1]["json"],
+            {
+                "title": "Новое", "description": "Описание", "status": {"id": "CLOSED"},
+                "assignedUsers": [{"id": "u1"}], "labels": [{"id": "l1"}],
+            },
+        )
+
+    def test_add_issue_comment(self):
+        client, requester, _ = self.make_client(FakeResponse(data={"ok": True}))
+        client.add_issue_comment("o/p", 7, "  Текст  ")
+        call = requester.calls[0]
+        self.assertEqual(call["method"], "POST")
+        self.assertEqual(call["url"], "https://api.gitflic.ru/project/o/p/issue-discussion/7/create")
+        self.assertEqual(call["json"], {"note": "Текст"})
+        with self.assertRaises(ValueError):
+            client.add_issue_comment("o/p", 7, "  ")
+
+    def test_add_merge_request_comment(self):
+        client, requester, _ = self.make_client(FakeResponse(data={"uuid": "x"}))
+        client.add_merge_request_comment("o/p", 3, " Комментарий ")
+        call = requester.calls[0]
+        self.assertEqual(call["url"], "https://api.gitflic.ru/project/o/p/merge-request/3/discussions/create")
+        self.assertEqual(call["json"], {"message": "Комментарий"})
+
+    def test_merge_and_close_merge_request(self):
+        client, requester, _ = self.make_client(
+            FakeResponse(data={"localId": 2, "status": {"id": "MERGED"}}),
+            FakeResponse(data={"localId": 4, "status": {"id": "CLOSED"}}),
+        )
+        self.assertEqual(client.merge_merge_request("o/p", 2)["status"]["id"], "MERGED")
+        self.assertEqual(requester.calls[0]["url"], "https://api.gitflic.ru/project/o/p/merge-request/2/merge")
+        self.assertEqual(requester.calls[0]["json"], {})
+        self.assertEqual(client.close_merge_request("o/p", 4)["status"]["id"], "CLOSED")
+        self.assertEqual(requester.calls[1]["url"], "https://api.gitflic.ru/project/o/p/merge-request/4/close")
+        self.assertEqual(requester.calls[1]["json"], {})
+
+    def test_merge_message_is_optional(self):
+        client, requester, _ = self.make_client(FakeResponse(data={"status": {"id": "MERGED"}}))
+        client.merge_merge_request("o/p", 2, "Итог изменений")
+        self.assertEqual(requester.calls[0]["json"], {"commitMessage": "Итог изменений"})
+
+    def test_fetch_blob_respects_limit_and_headers(self):
+        client, requester, _ = self.make_client(FakeResponse(raw_chunks=[b"abcd", b"efgh", b"ijkl"]))
+        content = client.fetch_blob("o/p", "abc123", "dir/Файл.txt", max_bytes=7)
+        self.assertEqual(content.data, b"abcdefg")
+        self.assertTrue(content.truncated)
+        call = requester.calls[0]
+        self.assertEqual(call["url"], "https://api.gitflic.ru/project/o/p/blob")
+        self.assertEqual(call["params"], {"commitHash": "abc123", "file": "dir/Файл.txt"})
+        self.assertEqual(call["headers"]["Accept"], "*/*")
+        self.assertTrue(call["stream"])
+
+    def test_fetch_blob_not_truncated_exact_limit(self):
+        client, _requester, _ = self.make_client(FakeResponse(raw_chunks=[b"abc", b"de"]))
+        content = client.fetch_blob("o/p", "h", "f", max_bytes=5)
+        self.assertEqual(content.data, b"abcde")
+        self.assertFalse(content.truncated)
+
+    def test_download_blob_writes_atomically(self):
+        # A plain unique folder under the project is used instead of tempfile:
+        # some restricted Windows sandboxes deny chmod on tempfile directories.
+        folder = ROOT / ".testtmp" / f"download-{uuid.uuid4().hex}"
+        try:
+            target = folder / "sub" / "файл.bin"
+            client, requester, _ = self.make_client(FakeResponse(raw_chunks=[b"one", b"two"]))
+            size = client.download_blob("o/p", "hash", "file.bin", str(target))
+            self.assertEqual(size, 6)
+            self.assertEqual(target.read_bytes(), b"onetwo")
+            self.assertFalse(Path(str(target) + ".part").exists())
+            call = requester.calls[0]
+            self.assertEqual(call["url"], "https://api.gitflic.ru/project/o/p/blob/download")
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
+    def test_expand_collapsed_change(self):
+        mr = {"sourceBranch": {"hash": "newhash"}, "targetBranch": {"hash": "oldhash"}}
+        blob = {"id": "b1", "filePath": "a.txt", "isCollapsed": True, "lines": [], "addedLinesCount": 1, "removedLinesCount": 0, "changeType": "MODIFY"}
+        detail = {"id": "b1", "addedLinesCount": 1, "removedLinesCount": 0, "lines": [{"op": "replace_add", "body": "new"}], "isCollapsed": False, "isLarge": False, "headers": ["h"]}
+        client, requester, _ = self.make_client(FakeResponse(data=detail))
+        expanded = client.expand_merge_request_changes("o/p", 3, ChangeSet([blob], True), merge_request=mr)
+        self.assertEqual(expanded.blobs[0]["lines"][0]["body"], "new")
+        self.assertFalse(expanded.blobs[0]["isCollapsed"])
+        self.assertEqual(expanded.blobs[0]["headers"], ["h"])
+        self.assertTrue(expanded.truncated)
+        call = requester.calls[0]
+        self.assertEqual(call["url"], "https://api.gitflic.ru/project/o/p/branch/compare/file")
+        self.assertEqual(call["params"], {"filePath": "a.txt", "baseHash": "oldhash", "compareHash": "newhash"})
+
+    def test_expand_does_not_mix_inconsistent_diff(self):
+        mr = {"sourceBranch": {"hash": "new"}, "targetBranch": {"hash": "old"}}
+        blob = {"id": "b1", "filePath": "a.txt", "isCollapsed": True, "lines": [], "addedLinesCount": 1, "removedLinesCount": 0}
+        detail = {"id": "b2", "addedLinesCount": 2, "removedLinesCount": 0, "lines": [{"op": "replace_add", "body": "different"}]}
+        client, _requester, _ = self.make_client(FakeResponse(data=detail))
+        expanded = client.expand_merge_request_changes("o/p", 3, ChangeSet([blob]), merge_request=mr)
+        self.assertEqual(expanded.blobs[0]["lines"], [])
+
+    def test_page_has_next_and_empty_embedded(self):
+        client, _requester, _ = self.make_client(FakeResponse(data={"page": {"size": 30, "totalElements": 0, "totalPages": 0, "number": 0}}))
+        page = client.issues("o/p")
+        self.assertEqual(page.items, [])
+        self.assertFalse(page.has_next)
+
+    def test_issue_notes_accepts_uppercase_embedded_key(self):
+        payload = {"_embedded": {"IssueDiscussionList": [{"message": "x"}]}, "page": {"size": 100, "number": 0, "totalElements": 1, "totalPages": 1}}
+        client, _requester, _ = self.make_client(FakeResponse(data=payload))
+        page = client.issue_notes("o/p", 1)
+        self.assertEqual(page.items[0]["message"], "x")
+
+    def test_mr_changes_reads_top_level_commit_blobs(self):
+        payload = {"commitBlobs": [{"filePath": "a"}], "totalAddedLines": 2, "totalRemovedLines": 1, "page": {"size": 100, "number": 0, "totalElements": 1, "totalPages": 1}}
+        client, requester, _ = self.make_client(FakeResponse(data=payload))
+        page = client.merge_request_changes("o/p", 3)
+        self.assertEqual(page.items[0]["filePath"], "a")
+        self.assertEqual(requester.calls[0]["url"], "https://api.gitflic.ru/project/o/p/merge-request/3/changes")
+
+
+if __name__ == "__main__":
+    unittest.main()
