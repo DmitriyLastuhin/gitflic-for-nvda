@@ -13,6 +13,7 @@ from pathlib import Path
 import webbrowser
 
 import addonHandler
+import core as nvdaCore
 import globalPluginHandler
 import gui
 import scriptHandler
@@ -152,7 +153,7 @@ class MainMenuDialog(AccessibleDialog):
         from .core import TextViewDialog, show_modal
 
         text = (
-            "GitFlic для NVDA, версия 0.2.1.\n\n"
+            "GitFlic для NVDA, версия 0.2.2.\n\n"
             "Доступная работа с GitFlic через обычные окна NVDA: проекты, файлы, коммиты, "
             "задачи и запросы на слияние.\n\n"
             "Дополнение использует официальный REST API GitFlic. API-токен хранится зашифрованным "
@@ -174,6 +175,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         self._open = False
         self._quiet_until = 0.0
         self._toolsItem = None
+        self._toolsTimer = None
         register_prefs()
         from .settings import GitFlicSettingsPanel
 
@@ -181,6 +183,11 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         if self._panel not in NVDASettingsDialog.categoryClasses:
             NVDASettingsDialog.categoryClasses.append(self._panel)
         self._addToolsMenuItem()
+        self._scheduleToolsItemLast(500)
+        try:
+            nvdaCore.postNvdaStartup.register(self._onPostNvdaStartup)
+        except Exception:
+            log.debugWarning("GitFlic for NVDA: could not register post-startup action", exc_info=True)
 
     def _addToolsMenuItem(self):
         try:
@@ -205,8 +212,51 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
     def _onToolsMenuItem(self, event):
         wx.CallAfter(self._guard, self._open_main_menu)
 
+    def _onPostNvdaStartup(self):
+        # Other add-ons may add their own items during startup. Move our item
+        # to the bottom only after all of them have finished doing so.
+        wx.CallAfter(self._ensureToolsItemLast)
+        self._scheduleToolsItemLast(2000)
+
+    def _scheduleToolsItemLast(self, delay_ms: int) -> None:
+        try:
+            if self._toolsTimer is not None:
+                self._toolsTimer.Stop()
+            self._toolsTimer = wx.CallLater(delay_ms, self._ensureToolsItemLast)
+        except Exception:
+            log.debugWarning("GitFlic for NVDA: could not schedule the Tools menu order", exc_info=True)
+
+    def _ensureToolsItemLast(self) -> None:
+        item = self._toolsItem
+        if item is None:
+            return
+        try:
+            tray = gui.mainFrame.sysTrayIcon
+            menu = tray.toolsMenu
+            items = menu.GetMenuItems()
+            if not items:
+                return
+            item_id = item.GetId() if hasattr(item, "GetId") else item
+            last_id = items[-1].GetId() if hasattr(items[-1], "GetId") else -1
+            if last_id == item_id:
+                return
+            menu.Remove(item)
+            menu.Append(item)
+        except Exception:
+            log.debugWarning("GitFlic for NVDA: could not move the Tools menu item to the end", exc_info=True)
+
     def terminate(self):
         try:
+            try:
+                nvdaCore.postNvdaStartup.unregister(self._onPostNvdaStartup)
+            except Exception:
+                pass
+            if self._toolsTimer is not None:
+                try:
+                    self._toolsTimer.Stop()
+                except Exception:
+                    pass
+                self._toolsTimer = None
             self._removeToolsMenuItem()
             if self._panel in NVDASettingsDialog.categoryClasses:
                 NVDASettingsDialog.categoryClasses.remove(self._panel)
