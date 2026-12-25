@@ -87,7 +87,7 @@
 Готовый архив: [`dist/gitflicForNVDA-0.4.0.nvda-addon`](dist/gitflicForNVDA-0.4.0.nvda-addon)
 (68 919 байт).
 
-Опубликованный релиз: [GitFlic для NVDA 0.4.0](https://gitflic.ru/project/lastuhin/gitflic-for-nvda/release/3cd53a9f-5207-4fe0-8b84-9bd5a0621071)
+Опубликованный релиз: [GitFlic для NVDA 0.4.0](https://github.com/DmitriyLastuhin/gitflic-for-nvda/releases/tag/v0.4.0)
 — этот же архив приложен к релизу.
 
 SHA-256:
@@ -145,7 +145,7 @@ SHA-256:
 дополнения он не входит.
 
 ```powershell
-git clone git@gitflic.ru:lastuhin/gitflic-for-nvda.git
+git clone git@github.com:DmitriyLastuhin/gitflic-for-nvda.git
 cd gitflic-for-nvda
 python -m venv .venv
 .\.venv\Scripts\python -m pip install -r requirements-dev.txt

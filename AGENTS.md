@@ -9,9 +9,11 @@
 - Текущая версия — **0.4.0**; установочный архив —
   `dist\gitflicForNVDA-0.4.0.nvda-addon`.
 - Опубликованный релиз 0.4.0 и тег `v0.4.0`:
-  `https://gitflic.ru/project/lastuhin/gitflic-for-nvda/release/3cd53a9f-5207-4fe0-8b84-9bd5a0621071`.
+  `https://github.com/DmitriyLastuhin/gitflic-for-nvda/releases/tag/v0.4.0`.
 - Ветка ежедневной работы — `master`; удалённый репозиторий —
-  `git@gitflic.ru:lastuhin/gitflic-for-nvda.git`.
+  `git@github.com:DmitriyLastuhin/gitflic-for-nvda.git` (remote `origin`).
+  GitHub — основной хостинг. Прежний GitFlic остаётся запасной копией в remote
+  `gitflic`; сам продукт по-прежнему работает с API GitFlic.
 - Новый выпуск (архив, тег, публикация) — только по прямой просьбе пользователя.
 - **Автокоммит в `master`.** После каждой завершённой задачи с изменениями в
   репозитории, перед итоговым ответом, без отдельной просьбы пользователя
@@ -21,10 +23,10 @@
   временные файлы (`.testtmp/`), журналы и не относящиеся к задаче сборочные
   артефакты. Если коммит или push не удались, прямо сообщить об этом и не
   писать, что изменения отправлены.
-- Если в песочнице DSH `git push` падает из-за MSYS ssh с
-  `couldn't create signal pipe, Win32 error 5`, задать
-  `$env:GIT_SSH_COMMAND='C:/Windows/System32/OpenSSH/ssh.exe'` и повторить:
-  SSH из Windows работает с тем же ключом и `~/.ssh/config`.
+- Для GitHub в локальном Git настроен `core.sshCommand` с отдельным ключом
+  развёртывания; `git push origin master` работает без ручной настройки.
+  Ключи и вспомогательные файлы лежат в `D:\VibeCoding\.secrets\github` и
+  `D:\VibeCoding\.github-copy`, в репозиторий не добавляются.
 - API-токен GitFlic для живых проверок лежит вне репозитория:
   `D:\VibeCoding\.secrets\gitflic-token-nvda.txt`. Не выводить его в ответах,
   не добавлять в Git и не передавать сторонним сервисам.

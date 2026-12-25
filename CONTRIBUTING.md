@@ -11,7 +11,7 @@ GitFlic для NVDA — дополнение для незрячих польз�
 версия — 2026.3.3.
 
 ```powershell
-git clone git@gitflic.ru:lastuhin/gitflic-for-nvda.git
+git clone git@github.com:DmitriyLastuhin/gitflic-for-nvda.git
 cd gitflic-for-nvda
 python -m venv .venv
 .\.venv\Scripts\python -m pip install -r requirements-dev.txt

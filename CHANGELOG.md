@@ -3,9 +3,17 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 нумерация версий — на [семантическом версионировании](https://semver.org/lang/ru/).
 
+## [Не выпущено]
+
+### Изменено
+
+- Основной репозиторий исходников, релизов и документации перенесён на GitHub:
+  <https://github.com/DmitriyLastuhin/gitflic-for-nvda>. GitFlic остаётся
+  запасной копией; само дополнение по-прежнему работает с API GitFlic.
+
 ## [0.4.0] — 2026-12-21
 
-Опубликованный релиз: [GitFlic для NVDA 0.4.0](https://gitflic.ru/project/lastuhin/gitflic-for-nvda/release/3cd53a9f-5207-4fe0-8b84-9bd5a0621071).
+Опубликованный релиз: [GitFlic для NVDA 0.4.0](https://github.com/DmitriyLastuhin/gitflic-for-nvda/releases/tag/v0.4.0).
 
 ### Добавлено
 
