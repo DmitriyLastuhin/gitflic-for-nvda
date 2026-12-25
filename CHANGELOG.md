@@ -8,8 +8,8 @@
 ### Изменено
 
 - Основной репозиторий исходников, релизов и документации перенесён на GitHub:
-  <https://github.com/DmitriyLastuhin/gitflic-for-nvda>. GitFlic остаётся
-  запасной копией; само дополнение по-прежнему работает с API GitFlic.
+  <https://github.com/DmitriyLastuhin/gitflic-for-nvda>. Само дополнение
+  по-прежнему работает с API GitFlic.
 
 ## [0.4.0] — 2026-12-21
 
